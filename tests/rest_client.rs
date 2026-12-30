@@ -122,3 +122,38 @@ fn exact_order_values() {
         assert!(fixed_order_value(n, s, t).is_err());
     }
 }
+
+#[tokio::test]
+async fn no_retry_on_cancel_replace_or_put() {
+    use alpacars::common::client::RestClient;
+    let server = MockServer::start().await;
+    for verb in ["PATCH", "DELETE", "PUT"] {
+        Mock::given(method(verb))
+            .respond_with(ResponseTemplate::new(504))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let rest = RestClient::new(
+        Some("key".into()),
+        Some("secret".into()),
+        None,
+        server.uri(),
+        "v2".into(),
+        false,
+    )
+    .unwrap();
+    for outcome in [
+        rest.patch::<(), ()>("/orders/id", None).await,
+        rest.delete_void::<()>("/orders/id", None).await,
+        rest.put::<(), ()>("/orders/id", None).await,
+    ] {
+        assert!(matches!(
+            outcome,
+            Err(AlpacaError::Api {
+                status_code: 504,
+                ..
+            })
+        ));
+    }
+}

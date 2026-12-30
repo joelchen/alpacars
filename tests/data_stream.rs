@@ -806,3 +806,44 @@ async fn startup_retry_rejects_partial_subscription() {
         .unwrap_err();
     assert!(err.to_string().contains("incomplete subscription"));
 }
+
+#[tokio::test]
+async fn news_revisions_share_raw_receipt() {
+    use alpacars::{common::monitor::StreamNotice, data::live::NewsDataStream};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+    let mut stream =
+        NewsDataStream::new_with_url("key", "secret", &url).with_monitor(move |notice| {
+            if let StreamNotice::Frame {
+                received,
+                bytes,
+                binary: false,
+            } = notice
+            {
+                tx.try_send((received, bytes.to_vec())).unwrap();
+            }
+        });
+    stream.subscribe_news(["*"], |_| {});
+    let mut events = stream.into_stream();
+    let (tcp, _) = listener.accept().await.unwrap();
+    let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+    assert_eq!(next_json(&mut ws).await["action"], "auth");
+    assert_eq!(next_json(&mut ws).await["news"], json!(["*"]));
+    let batch = json!([{"T":"subscription","news":["*"]},{"T":"n","id":42,"headline":"first"},{"T":"n","id":42,"headline":"corrected"}]);
+    send_json(&mut ws, batch.clone()).await;
+    let (receipt, raw) = tokio::time::timeout(TIMEOUT, rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(raw, batch.to_string().as_bytes());
+    for headline in ["first", "corrected"] {
+        let (item, time) = tokio::time::timeout(TIMEOUT, events.next_timed())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(time.unwrap().wall, receipt.wall);
+        assert!(matches!(item,DataStreamEvent::News(n) if n.id==42 && n.headline==headline));
+    }
+}

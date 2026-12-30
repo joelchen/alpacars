@@ -9,7 +9,7 @@ Use one backend per build. Cargo features are additive.
 
 ### Order safety
 
-Only GET requests retry 429 and 504. Automatic redirects and transport-level
+Only GET requests retry 429 and 504. Automatic write redirects and transport-level
 retries are disabled. Persist the intended order and a unique client order ID
 before calling `TradingClient::submit_order_once`. This method requires the ID.
 It cannot enforce uniqueness across processes. On `SubmissionUnknown`, cancellation,

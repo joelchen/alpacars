@@ -28,6 +28,7 @@ pub mod base_url {
 #[derive(Clone)]
 pub struct RestClient {
     http: Client,
+    downloads: Client,
     api_key: Option<String>,
     secret_key: Option<String>,
     oauth_token: Option<String>,
@@ -66,6 +67,9 @@ impl RestClient {
             }
         }
         Ok(Self {
+            // Broker document GETs redirect to a signed file URL. Only Basic-auth GETs
+            // can use this pool. Custom Alpaca key headers must never follow redirects.
+            downloads: Client::builder().retry(reqwest::retry::never()).build()?,
             // Never replay a write through transport retries or redirects.
             http: Client::builder()
                 .retry(reqwest::retry::never())
@@ -227,7 +231,12 @@ impl RestClient {
         let mut attempts = 0u32;
         loop {
             debug!(method = %method, url, attempt = attempts, "sending request");
-            let mut req = self.http.request(method.clone(), url);
+            let client = if self.use_basic_auth && method == Method::GET {
+                &self.downloads
+            } else {
+                &self.http
+            };
+            let mut req = client.request(method.clone(), url);
             req = req.headers(self.auth_headers());
             req = req.headers(self.default_headers.clone());
             if let Some(extra) = extra_headers {
