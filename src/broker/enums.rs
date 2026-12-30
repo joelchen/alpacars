@@ -222,6 +222,9 @@ pub enum TaxIdType {
     /// Cyprus TIC (Tax Identification Code), for individuals and entities
     #[serde(rename = "CYP_TIC")]
     CypTic,
+    /// Czech Republic Rodné číslo (Birth Identification Number), for individuals
+    #[serde(rename = "CZE_RC")]
+    CzeRc,
     /// Czech Republic TIN (Tax Identification Number), for individuals and entities
     #[serde(rename = "CZE_TIN")]
     CzeTin,
@@ -312,6 +315,9 @@ pub enum TaxIdType {
     /// Greece AFM (Arithmos Forologikou Mitroou), for individuals and entities
     #[serde(rename = "GRC_AFM")]
     GrcAfm,
+    /// Greece DSS (Dematerialised Securities System Investor Share), for individuals and entities
+    #[serde(rename = "GRC_DSS")]
+    GrcDss,
     /// Guatemala NIT (Número de Identificación Tributaria), for individuals and entities
     #[serde(rename = "GTM_NIT")]
     GtmNit,
@@ -411,6 +417,9 @@ pub enum TaxIdType {
     /// Lebanon TIN (Tax Identification Number), for individuals and entities
     #[serde(rename = "LBN_TIN")]
     LbnTin,
+    /// Liechtenstein NIC (National Identity Card), for individuals
+    #[serde(rename = "LIE_NIC")]
+    LieNic,
     /// Sri Lanka NIC (National Identity Card), for individuals
     #[serde(rename = "LKA_NIC")]
     LkaNic,
@@ -523,6 +532,9 @@ pub enum TaxIdType {
     /// Netherlands KVK (Kamer van Koophandel), for entities
     #[serde(rename = "NLD_KVK")]
     NldKvk,
+    /// Netherlands NIC (National Identity Card), for individuals
+    #[serde(rename = "NLD_NIC")]
+    NldNic,
     /// Netherlands Omzetbelastingnummer (ob-nummer), for entities
     #[serde(rename = "NLD_OBN")]
     NldObn,
@@ -562,7 +574,7 @@ pub enum TaxIdType {
     /// Philippines TIN (Tax Identification Number), for individuals and entities
     #[serde(rename = "PHL_TIN")]
     PhlTin,
-    /// Poland NIP (Numer Identyfikacji Podatkowej), for entities
+    /// Poland NIP (Numer Identyfikacji Podatkowej), for individuals and entities
     #[serde(rename = "POL_NIP")]
     PolNip,
     /// Poland PESEL (Polish National Identification Number), for individuals
@@ -628,12 +640,18 @@ pub enum TaxIdType {
     /// Slovakia IČO (Identification Number of Organisation), for entities
     #[serde(rename = "SVK_ICO")]
     SvkIco,
+    /// Slovakia Rodné číslo (Birth Identification Number), for individuals
+    #[serde(rename = "SVK_RC")]
+    SvkRc,
     /// Slovakia TIN (Tax Identification Number), for individuals
     #[serde(rename = "SVK_TIN")]
     SvkTin,
     /// Slovenia Davčna Številka (Tax Number), for individuals and entities
     #[serde(rename = "SVN_DAS")]
     SvnDas,
+    /// Slovenia EMŠO (Enotna Matična Številka Občana), for individuals
+    #[serde(rename = "SVN_EMSO")]
+    SvnEmso,
     /// Slovenia Matična Številka (Registration Number), for entities
     #[serde(rename = "SVN_MS")]
     SvnMs,
@@ -1611,6 +1629,39 @@ pub enum RunStatus {
     Timeout,
     CompletedAdjusted,
     CompletedSuccess,
+    /// A value this version of the crate does not recognize yet. Alpaca adds values over
+    /// time; this keeps such responses parseable. Not meaningful to send in a request.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The two groups of assets with separate just-in-time (JIT) limits and settlements.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum JitAssetClass {
+    /// Equities and options.
+    UsEquity,
+    Crypto,
+    /// A value this version of the crate does not recognize yet. Alpaca adds values over
+    /// time; this keeps such responses parseable. Not meaningful to send in a request.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Status of an instant funding or JIT settlement.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
+pub enum SettlementStatus {
+    /// Created and waiting to be processed.
+    Pending,
+    /// Waiting for additional funds to be deposited.
+    AwaitingAdditionalFunds,
+    /// All transactions are reconciled.
+    Completed,
+    /// Processing failed; see the settlement's `reason`.
+    Failed,
     /// A value this version of the crate does not recognize yet. Alpaca adds values over
     /// time; this keeps such responses parseable. Not meaningful to send in a request.
     #[serde(other)]

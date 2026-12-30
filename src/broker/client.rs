@@ -1,11 +1,14 @@
+use crate::broker::enums::JitAssetClass;
 use crate::broker::models::*;
 use crate::broker::requests::*;
 use crate::common::client::{base_url, RestClient};
 use crate::error::AlpacaError;
 use crate::trading::enums::ActivityType;
 use crate::trading::models::{
-    Asset, Calendar, Clock, ClosePositionResponse, Order, Position, TradeAccount, Watchlist,
+    Asset, Calendar, Clock, ClosePositionResponse, MarketCalendar, MarketClocksResponse, Order,
+    Position, TradeAccount, Watchlist,
 };
+use crate::trading::requests::{GetMarketCalendarRequest, GetMarketClocksRequest};
 use uuid::Uuid;
 
 /// Async client for the Alpaca Broker API.
@@ -377,6 +380,41 @@ impl BrokerClient {
             .await
     }
 
+    // ── Instant Funding & JIT ─────────────────────────────────────────────────
+
+    /// The correspondent's just-in-time (JIT) daily trading limit and its real-time usage.
+    /// Equities and options share one limit; crypto has its own. `None` means `UsEquity`.
+    pub async fn get_jit_daily_trading_limit(
+        &self,
+        asset_class: Option<JitAssetClass>,
+    ) -> Result<JitDailyTradingLimit, AlpacaError> {
+        #[derive(serde::Serialize)]
+        struct Params {
+            asset_class: Option<JitAssetClass>,
+        }
+        self.client
+            .get("/transfers/jit/limits", Some(&Params { asset_class }))
+            .await
+    }
+
+    /// The correspondent's JIT settlements.
+    pub async fn get_jit_settlements(
+        &self,
+        filter: Option<&ListSettlementsRequest>,
+    ) -> Result<SettlementsResponse, AlpacaError> {
+        self.client.get("/jit/settlements", filter).await
+    }
+
+    /// The correspondent's instant funding settlements.
+    pub async fn get_instant_funding_settlements(
+        &self,
+        filter: Option<&ListSettlementsRequest>,
+    ) -> Result<SettlementsResponse, AlpacaError> {
+        self.client
+            .get("/instant_funding/settlements", filter)
+            .await
+    }
+
     // ── Positions (per account) ───────────────────────────────────────────────
 
     pub async fn get_all_positions_for_account(
@@ -626,6 +664,32 @@ impl BrokerClient {
         filters: Option<&GetCalendarRequest>,
     ) -> Result<Vec<Calendar>, AlpacaError> {
         self.client.get("/calendar", filters).await
+    }
+
+    /// Trading calendar for a market (`GET /v2/calendar/{market}`), with every session.
+    /// `market` is a MIC, BIC or acronym such as `XNYS`, `LSE` or `XWBO`; see the Broker API
+    /// reference for the full list.
+    pub async fn get_market_calendar(
+        &self,
+        market: &str,
+        filter: Option<&GetMarketCalendarRequest>,
+    ) -> Result<MarketCalendar, AlpacaError> {
+        self.client
+            .with_api_version("v2")
+            .get(&format!("/calendar/{market}"), filter)
+            .await
+    }
+
+    /// The clock of several markets (`GET /v2/clock`): the phase each is in, and when it next
+    /// opens and closes.
+    pub async fn get_market_clocks(
+        &self,
+        filter: Option<&GetMarketClocksRequest>,
+    ) -> Result<MarketClocksResponse, AlpacaError> {
+        self.client
+            .with_api_version("v2")
+            .get("/clock", filter)
+            .await
     }
 
     // ── Watchlists (per account) ──────────────────────────────────────────────

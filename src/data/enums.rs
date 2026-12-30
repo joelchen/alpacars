@@ -42,6 +42,8 @@ pub enum DataFeed {
     Otc,
     Boats,
     Overnight,
+    /// Bruce ATS, overnight and weekend US trading.
+    Bruce,
     /// A value this version of the crate does not recognize yet. Alpaca adds values over
     /// time; this keeps such responses parseable. Not meaningful to send in a request.
     #[serde(other)]
@@ -238,4 +240,66 @@ pub enum TakerSide {
     /// time; this keeps such responses parseable. Not meaningful to send in a request.
     #[serde(other)]
     Unknown,
+}
+
+/// How an event contract is priced and settled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum EventContractType {
+    Binary,
+    Scalar,
+    Multivariate,
+    /// A value this version of the crate does not recognize yet. Alpaca adds values over
+    /// time; this keeps such responses parseable. Not meaningful to send in a request.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Lifecycle state of an event contract on its exchange.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum EventContractStatus {
+    Inactive,
+    Active,
+    Closed,
+    Settled,
+    /// A value this version of the crate does not recognize yet. Alpaca adds values over
+    /// time; this keeps such responses parseable. Not meaningful to send in a request.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A source of non-US stock data. Each needs a subscription.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum GlobalStockFeed {
+    /// London Stock Exchange, 15 minutes delayed: for historical data, `start` and `end` must
+    /// be at least 15 minutes ago.
+    DelayedXlon,
+    /// EuroCTP, the official EU consolidated tape.
+    Euroctp,
+    /// Xetra.
+    Xetr,
+    /// Hong Kong Stock Exchange.
+    Xhkg,
+    /// London Stock Exchange. Without real-time access, the limit of `DelayedXlon` applies.
+    Xlon,
+    /// Saudi Exchange (Tadawul).
+    Xsau,
+}
+
+impl GlobalStockFeed {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::DelayedXlon => "delayed_xlon",
+            Self::Euroctp => "euroctp",
+            Self::Xetr => "xetr",
+            Self::Xhkg => "xhkg",
+            Self::Xlon => "xlon",
+            Self::Xsau => "xsau",
+        }
+    }
 }
