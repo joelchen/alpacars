@@ -28,6 +28,7 @@ pub mod base_url {
 #[derive(Clone)]
 pub struct RestClient {
     http: Client,
+    downloads: Client,
     api_key: Option<String>,
     secret_key: Option<String>,
     oauth_token: Option<String>,
@@ -66,7 +67,14 @@ impl RestClient {
             }
         }
         Ok(Self {
-            http: Client::new(),
+            // Broker document GETs redirect to a signed file URL. Only Basic-auth GETs
+            // can use this pool. Custom Alpaca key headers must never follow redirects.
+            downloads: Client::builder().retry(reqwest::retry::never()).build()?,
+            // Never replay a write through transport retries or redirects.
+            http: Client::builder()
+                .retry(reqwest::retry::never())
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
             api_key,
             secret_key,
             oauth_token,
@@ -223,7 +231,12 @@ impl RestClient {
         let mut attempts = 0u32;
         loop {
             debug!(method = %method, url, attempt = attempts, "sending request");
-            let mut req = self.http.request(method.clone(), url);
+            let client = if self.use_basic_auth && method == Method::GET {
+                &self.downloads
+            } else {
+                &self.http
+            };
+            let mut req = client.request(method.clone(), url);
             req = req.headers(self.auth_headers());
             req = req.headers(self.default_headers.clone());
             if let Some(extra) = extra_headers {
@@ -241,7 +254,10 @@ impl RestClient {
             let status = resp.status();
             let status_code = status.as_u16();
 
-            if self.retry_status_codes.contains(&status_code) && attempts < self.retry_attempts {
+            if method == Method::GET
+                && self.retry_status_codes.contains(&status_code)
+                && attempts < self.retry_attempts
+            {
                 attempts += 1;
                 let exp = attempts.saturating_sub(1).min(6);
                 let backoff = self.retry_wait_secs.saturating_mul(1u64 << exp).min(60);
