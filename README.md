@@ -70,16 +70,22 @@ alpacars = "0.12"
 ```
 
 The [unreleased changes](CHANGELOG.md#unreleased) require a source checkout until published.
-Native TLS remains the default for HTTPS and WebSockets. To cross-compile without
-target OpenSSL, select Rustls in your application's manifest. Adjust the path to your checkout.
+The source checkout defaults to **Rustls** for HTTPS and secure WebSockets.
+Both transports use the same TLS implementation across Linux, macOS and Windows.
+Linux builds avoid target OpenSSL headers and libraries, which simplifies ARM64
+cross-compilation. The default AWS-LC provider still requires a C toolchain.
+
+HTTPS uses the platform certificate verifier. WebSockets use bundled WebPKI
+roots, so a private CA installed on the host may work for HTTPS alone. To keep
+the platform TLS backend for both transports, adjust the checkout path and use
 
 ```toml
 [dependencies]
-alpacars = { path = "../alpacars", default-features = false, features = ["rustls"] }
+alpacars = { path = "../alpacars", default-features = false, features = ["native-tls"] }
 ```
 
-Cargo combines features across dependencies. If OpenSSL still appears, use
-`cargo tree -e features -i native-tls` to find what enabled it.
+Cargo combines features across dependencies. If both backends appear, inspect
+`cargo tree -e features -i native-tls` and `cargo tree -e features -i rustls`.
 
 > **Minimum Rust version:** 1.89 — enforced by a dedicated CI job.
 
@@ -437,7 +443,7 @@ The tests use local HTTP and WebSocket servers. No Alpaca credentials are requir
 
 ```bash
 cargo test --locked
-cargo test --locked --no-default-features --features rustls
+cargo test --locked --no-default-features --features native-tls
 ```
 
 CI tests both TLS backends on Linux (x86-64 and ARM64), macOS and Windows.

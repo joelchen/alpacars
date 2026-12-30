@@ -29,14 +29,14 @@ CI (`.github/workflows/ci.yml`) gates every PR on the following. Run them before
 cargo fmt --all -- --check
 cargo clippy --locked --all-features --all-targets -- -D warnings
 cargo build --all-targets --locked && cargo test --locked
-cargo test --locked --no-default-features --features rustls
+cargo test --locked --no-default-features --features native-tls
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked   # catches docs.rs build breakage
 cargo publish --dry-run --locked                          # packaging is a different code path from a normal build
 cargo semver-checks check-release                         # breaking changes vs the published crate
 cargo deny check                                          # advisories, licenses, bans, sources
 ```
 
-Tests also run on macOS and Windows, not just Linux — `tokio-tungstenite` uses `native-tls`, which is a different backend per platform.
+CI runs the Rustls default and the native TLS fallback on Linux, macOS and Windows. The ARM64 cross-link job checks that the default dependency tree excludes `native-tls` and `openssl-sys`.
 
 A caveat worth internalising: `cargo doc` and `cargo semver-checks` can **pass on a tree that does not compile**, because rustdoc does not type-check function bodies the way rustc does. Only `cargo build`/`cargo test` establish that the crate builds.
 
