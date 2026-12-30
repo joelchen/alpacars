@@ -37,8 +37,10 @@ pub enum StreamNotice<'a> {
     Ended,
 }
 
+type Observer = Arc<dyn Fn(StreamNotice<'_>) + Send + Sync>;
+
 #[derive(Clone, Default)]
-pub(crate) struct Monitor(Option<Arc<dyn Fn(StreamNotice<'_>) + Send + Sync>>);
+pub(crate) struct Monitor(Option<Observer>);
 
 impl Monitor {
     pub(crate) fn new(f: impl Fn(StreamNotice<'_>) + Send + Sync + 'static) -> Self {
