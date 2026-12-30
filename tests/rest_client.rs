@@ -65,3 +65,60 @@ async fn test_non_retryable_error_is_not_retried() {
         other => panic!("expected an API error, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn writes_are_never_replayed() {
+    use alpacars::trading::{enums::OrderSide, requests::OrderRequest};
+    let mut order = OrderRequest::market("SOXL", OrderSide::Buy, "1");
+    let server = MockServer::start().await;
+    assert!(matches!(
+        common::trading_client(&server.uri())
+            .submit_order_once(&order)
+            .await,
+        Err(AlpacaError::InvalidOrder(_))
+    ));
+    assert!(server.received_requests().await.unwrap().is_empty());
+    order.client_order_id = Some("persisted-01".into());
+    for status in [307, 429, 504, 200] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v2/orders"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .insert_header("Location", "/redirected")
+                    .set_body_string("{}"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let err = common::trading_client(&server.uri())
+            .submit_order_once(&order)
+            .await
+            .unwrap_err();
+        if status != 429 {
+            assert!(
+                matches!(err,AlpacaError::SubmissionUnknown{ref client_order_id,..} if client_order_id=="persisted-01"),
+                "{err:?}"
+            );
+        }
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].body_json::<serde_json::Value>().unwrap()["client_order_id"],
+            "persisted-01"
+        );
+    }
+}
+
+#[test]
+fn exact_order_values() {
+    use alpacars::trading::requests::fixed_order_value;
+    assert_eq!(fixed_order_value(5, 4, 1).unwrap(), "0.0005");
+    assert_eq!(
+        fixed_order_value(9007199254740995, 2, 5).unwrap(),
+        "90071992547409.95"
+    );
+    for (n, s, t) in [(0, 2, 1), (3, 2, 5), (1, 20, 1), (2, 2, 0)] {
+        assert!(fixed_order_value(n, s, t).is_err());
+    }
+}

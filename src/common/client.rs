@@ -66,7 +66,11 @@ impl RestClient {
             }
         }
         Ok(Self {
-            http: Client::new(),
+            // Never replay a write through transport retries or redirects.
+            http: Client::builder()
+                .retry(reqwest::retry::never())
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
             api_key,
             secret_key,
             oauth_token,
@@ -241,7 +245,10 @@ impl RestClient {
             let status = resp.status();
             let status_code = status.as_u16();
 
-            if self.retry_status_codes.contains(&status_code) && attempts < self.retry_attempts {
+            if method == Method::GET
+                && self.retry_status_codes.contains(&status_code)
+                && attempts < self.retry_attempts
+            {
                 attempts += 1;
                 let exp = attempts.saturating_sub(1).min(6);
                 let backoff = self.retry_wait_secs.saturating_mul(1u64 << exp).min(60);

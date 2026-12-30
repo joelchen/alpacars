@@ -1,5 +1,58 @@
 # 🦙 alpacars
 
+## Reliability controls in the joelchen fork
+
+Use a pinned Git revision of this fork for the following APIs. The upstream
+0.12.1 package does not include them. Rustls is the default. For the platform
+TLS implementation select only `--no-default-features --features native-tls`.
+Use one backend per build. Cargo features are additive.
+
+### Order safety
+
+Only GET requests retry 429 and 504. Automatic redirects and transport-level
+retries are disabled. Persist the intended order and a unique client order ID
+before calling `TradingClient::submit_order_once`. This method requires the ID.
+It cannot enforce uniqueness across processes. On `SubmissionUnknown`, cancellation,
+or process restart with a pending intent, suspend new exposure. Query
+`get_order_by_client_id`, reconcile fills, positions and open orders, and escalate
+unresolved outcomes to the broker. A single 404 is insufficient evidence for a
+resubmission. The legacy method also sends once but keeps its original error type.
+
+Use `trading::requests::fixed_order_value(3815, 2, 5)` to express 38.15 on a
+0.05 grid. Use current instrument and price-specific increments. This helper
+supports positive u64 units and up to 19 decimal places. Preserve original
+decimal strings for accounting and raw frames for market-data audit.
+
+### Recording and supervision
+
+For each data or trading socket install `with_monitor` before starting.
+`common::monitor::StreamNotice::Frame` exposes borrowed inbound bytes, wall
+time and a monotonic instant immediately after WebSocket assembly. Keep the
+observer nonblocking. Raw trading frames may contain private information.
+Record any overflow of your own queue. Never log full trading frames.
+Data consumers can use `into_stream().next_timed().await` to correlate
+events from one frame. Clock accuracy depends on the host. These times
+exclude time spent waiting before the library reads the socket.
+
+Use `with_event_capacity` on data streams to bound the queue. A full queue
+reports pressure and pauses the reader, which may delay heartbeats. Treat
+pressure, decode failures, disconnections and task termination as reasons to
+pause decisions. Reconnect is opt-in via `with_reconnect`. Set a finite budget.
+Transport recovery repeats authentication and subscriptions. Ready only
+confirms the subscription. Always backfill gaps, deduplicate and reconcile
+against authoritative state before resuming. Manage separate tasks for news,
+quotes and orders. Monitor task exits independently and use explicit stop on
+shutdown. No heartbeat timeout is inferred from a lack of news or fills.
+
+### Bounded history
+
+Use `get_stock_quotes_page`, `get_stock_trades_page` or `get_stock_bars_page`
+with the request and an initial cursor of None. For `get_news_page` set
+`NewsRequest.page_token`. Commit each page and its next token atomically.
+Resume with unchanged filters, including explicit time bounds, feed and
+sort order. Stop on None, even when a prior page was empty. Detect cursor
+cycles across checkpoints. The convenience methods still collect all pages.
+
 > An async-first Rust SDK for the [Alpaca Markets](https://alpaca.markets) API — a Rust equivalent of the official [alpaca-py](https://github.com/alpacahq/alpaca-py) Python SDK.
 
 [![CI](https://github.com/kfuangsung/alpacars/actions/workflows/ci.yml/badge.svg)](https://github.com/kfuangsung/alpacars/actions/workflows/ci.yml)
@@ -50,7 +103,7 @@ The design mirrors `alpaca-py` closely so that anyone familiar with the Python S
 | 📡 | **Live streaming** | Stocks, crypto, options, and news WebSocket streams, as per-event-type handlers or a `Stream`; opt-in reconnects; JSON and msgpack frames |
 | 📬 | **Event streams** | Server-Sent Events as a typed `Stream`, with replay: account activities, corporate actions, and the Broker API's account, transfer, journal, trade, IPO, rebalancer and system events |
 | 🔐 | **Three auth modes** | API key headers, OAuth Bearer token, HTTP Basic (Broker) |
-| 🔄 | **Retry with exponential backoff** | Automatic retry on HTTP 429 / 504 — wait doubles each attempt (3 s → 6 s → 12 s), capped at 60 s |
+| 🔄 | **Retry with exponential backoff** | GET-only retry on HTTP 429 / 504 — wait doubles each attempt (3 s → 6 s → 12 s), capped at 60 s |
 | 🔍 | **Structured observability** | `tracing`-instrumented throughout — attach any `tracing-subscriber` to get request logs, retry events, and stream warnings |
 | 🧪 | **Paper & live** | Single flag switches between paper trading and live environments |
 

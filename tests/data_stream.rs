@@ -754,3 +754,55 @@ fn test_stream_futures_are_send() {
     assert_send_static::<DataEventStream>();
     assert_send_static::<StockDataStream>();
 }
+
+#[tokio::test]
+async fn timed_batch_and_queue_pressure() {
+    use alpacars::common::monitor::StreamNotice;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut stream = stock_stream(listener.local_addr().unwrap());
+    stream.subscribe_trades(["AAPL"], |_| {});
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let mut events = stream
+        .with_event_capacity(1.try_into().unwrap())
+        .with_monitor(move |notice| {
+            if let StreamNotice::Backpressure { capacity: 1 } = notice {
+                tx.try_send(()).unwrap();
+            }
+        })
+        .into_stream();
+    let mut ws = accept_subscribed(&listener).await;
+    send_json(&mut ws, json!([doc_trade(1.0), doc_trade(2.0)])).await;
+    tokio::time::timeout(TIMEOUT, rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut stamps = Vec::new();
+    for expected in [1.0, 2.0] {
+        let (event, time) = tokio::time::timeout(TIMEOUT, events.next_timed())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(event,DataStreamEvent::Trade(t) if t.price==expected));
+        stamps.push(time.unwrap().monotonic);
+    }
+    assert_eq!(stamps[0], stamps[1]);
+}
+
+#[tokio::test]
+async fn startup_retry_rejects_partial_subscription() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut stream = stock_stream(listener.local_addr().unwrap());
+    stream.subscribe_trades(["AAPL", "AMD"], |_| {});
+    let mut events = stream.with_reconnect(fast_reconnect()).into_stream();
+    drop(listener.accept().await.unwrap());
+    let _ws = tokio::time::timeout(TIMEOUT, accept_subscribed(&listener))
+        .await
+        .unwrap();
+    let err = tokio::time::timeout(TIMEOUT, events.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(err.to_string().contains("incomplete subscription"));
+}
