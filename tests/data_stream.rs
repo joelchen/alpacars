@@ -847,3 +847,9 @@ async fn news_revisions_share_raw_receipt() {
         assert!(matches!(item,DataStreamEvent::News(n) if n.id==42 && n.headline==headline));
     }
 }
+
+#[test]
+fn data_stream_connection_preserves_unwind_traits() {
+    fn assert_unwind_safe<T: std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+    assert_unwind_safe::<DataStreamConnection>();
+}

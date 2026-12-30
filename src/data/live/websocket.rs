@@ -336,9 +336,7 @@ pub struct DataStreamConnection {
     subscribe_msg: SubscribeMsg,
     encoding: Encoding,
     reconnect: Option<ReconnectPolicy>,
-    monitor: Monitor,
     capacity: std::num::NonZeroUsize,
-    stop: Option<watch::Receiver<bool>>,
 }
 
 impl DataStreamConnection {
@@ -355,9 +353,7 @@ impl DataStreamConnection {
             subscribe_msg,
             encoding: Encoding::Json,
             reconnect: None,
-            monitor: Monitor::default(),
             capacity: std::num::NonZeroUsize::new(EVENT_BUFFER).unwrap(),
-            stop: None,
         }
     }
 
@@ -373,28 +369,39 @@ impl DataStreamConnection {
         self
     }
 
-    pub(crate) fn with_stop(mut self, stop: watch::Receiver<bool>) -> Self {
-        self.stop = Some(stop);
-        self
-    }
-
     /// Starts the connection in its own task and returns its events.
     pub fn into_stream(self) -> DataEventStream {
-        DataEventStream { rx: self.spawn() }
+        self.into_stream_with_monitor(Monitor::default())
     }
 
-    pub(crate) fn spawn(self) -> mpsc::Receiver<Item> {
+    // Keep the observer and watch receiver on the driver task. Either field on the
+    // public connection would remove its UnwindSafe and RefUnwindSafe impls.
+    pub(crate) fn into_stream_with_monitor(self, monitor: Monitor) -> DataEventStream {
+        DataEventStream {
+            rx: self.spawn(monitor, None),
+        }
+    }
+
+    fn spawn(
+        self,
+        monitor: Monitor,
+        mut stop: Option<watch::Receiver<bool>>,
+    ) -> mpsc::Receiver<Item> {
         let (tx, rx) = mpsc::channel(self.capacity.get());
-        let monitor = self.monitor.clone();
         tokio::spawn(async move {
-            self.drive(tx).await;
+            self.drive(tx, &monitor, &mut stop).await;
             monitor.notify(StreamNotice::Ended);
         });
         rx
     }
 
-    async fn drive(mut self, tx: mpsc::Sender<Item>) {
-        let mut end = self.session(&tx, None).await;
+    async fn drive(
+        self,
+        tx: mpsc::Sender<Item>,
+        monitor: &Monitor,
+        stop: &mut Option<watch::Receiver<bool>>,
+    ) {
+        let mut end = self.session(&tx, monitor, stop, None).await;
         let mut attempts = 0u32;
         loop {
             match end {
@@ -404,7 +411,7 @@ impl DataStreamConnection {
                     return;
                 }
                 SessionEnd::Lost { error, subscribed } => {
-                    self.monitor.notify(StreamNotice::Disconnected);
+                    monitor.notify(StreamNotice::Disconnected);
                     let Some(policy) = self.reconnect.clone() else {
                         // No policy: a lost socket ends the stream, and a clean close is not
                         // an error.
@@ -420,12 +427,8 @@ impl DataStreamConnection {
                             .map_or_else(|| "closed by server".to_string(), |e| e.to_string());
                         warn!(%reason, "data stream disconnected, reconnecting");
                         let event = ConnectionEvent::Disconnected { reason };
-                        if !forward(
-                            &tx,
-                            Item::Event(DataStreamEvent::Connection(event)),
-                            &mut self.stop,
-                        )
-                        .await
+                        if !forward(&tx, Item::Event(DataStreamEvent::Connection(event)), stop)
+                            .await
                         {
                             return;
                         }
@@ -442,17 +445,17 @@ impl DataStreamConnection {
                         return;
                     }
                     let wait = policy.backoff(attempts);
-                    self.monitor.notify(StreamNotice::Retrying {
+                    monitor.notify(StreamNotice::Retrying {
                         attempt: attempts,
                         delay: wait,
                     });
                     debug!(attempt = attempts, ?wait, "waiting before reconnecting");
                     tokio::select! {
                         _ = tokio::time::sleep(wait) => {}
-                        _ = stop_requested(&mut self.stop) => return,
+                        _ = stop_requested(stop) => return,
                         _ = tx.closed() => return,
                     }
-                    end = self.session(&tx, Some(attempts)).await;
+                    end = self.session(&tx, monitor, stop, Some(attempts)).await;
                 }
             }
         }
@@ -460,8 +463,14 @@ impl DataStreamConnection {
 
     /// One connection: connect, authenticate, subscribe, then read until it ends.
     /// `reconnect` is the attempt number when this session is a reconnect.
-    async fn session(&mut self, tx: &mpsc::Sender<Item>, reconnect: Option<u32>) -> SessionEnd {
-        if self.stop.as_ref().is_some_and(|s| *s.borrow()) {
+    async fn session(
+        &self,
+        tx: &mpsc::Sender<Item>,
+        monitor: &Monitor,
+        stop: &mut Option<watch::Receiver<bool>>,
+        reconnect: Option<u32>,
+    ) -> SessionEnd {
+        if stop.as_ref().is_some_and(|s| *s.borrow()) {
             return SessionEnd::Done;
         }
         let early = |e| SessionEnd::Lost {
@@ -473,7 +482,7 @@ impl DataStreamConnection {
             ws = connect(&self.ws_url, self.encoding) => ws,
             _ = tx.closed()=>return SessionEnd::Done,
             _ = tokio::time::sleep_until(deadline)=>return early(AlpacaError::WebSocket("connect timeout".into())),
-            _ = stop_requested(&mut self.stop) => return SessionEnd::Done,
+            _ = stop_requested(stop) => return SessionEnd::Done,
         };
         let (mut write, mut read) = match ws {
             Ok(ws) => ws.split(),
@@ -499,7 +508,7 @@ impl DataStreamConnection {
             let msg = tokio::select! {
                 msg = read.next() => msg,
                 _ = tokio::time::sleep_until(deadline), if !subscribed=>return early(AlpacaError::WebSocket("subscription timeout".into())),
-                _ = stop_requested(&mut self.stop) => {
+                _ = stop_requested(stop) => {
                     close_gracefully(&mut write, &mut read).await;
                     return SessionEnd::Done;
                 }
@@ -528,7 +537,7 @@ impl DataStreamConnection {
                 }
                 Some(Ok(msg)) => msg,
             };
-            let receipt = self.monitor.frame(&msg);
+            let receipt = monitor.frame(&msg);
             match &msg {
                 Message::Ping(data) => {
                     if let Err(e) = write.send(Message::Pong(data.clone())).await {
@@ -547,14 +556,14 @@ impl DataStreamConnection {
             }
             let Some(messages) = decode_frame(&msg) else {
                 if msg.is_text() || msg.is_binary() {
-                    self.monitor.notify(StreamNotice::DecodeFailure);
+                    monitor.notify(StreamNotice::DecodeFailure);
                 }
                 continue;
             };
             for message in messages {
                 let event = match message {
                     Lenient::Bad(raw) => {
-                        self.monitor.notify(StreamNotice::DecodeFailure);
+                        monitor.notify(StreamNotice::DecodeFailure);
                         let reason = serde_json::from_value::<WireMessage>(raw.clone())
                             .err()
                             .map(|e| e.to_string())
@@ -586,13 +595,13 @@ impl DataStreamConnection {
                         debug!("subscription confirmed");
                         if !subscribed {
                             subscribed = true;
-                            self.monitor.notify(StreamNotice::Ready);
+                            monitor.notify(StreamNotice::Ready);
                             if let Some(attempts) = reconnect {
                                 let event = ConnectionEvent::Reconnected { attempts };
                                 if !forward(
                                     tx,
                                     Item::Event(DataStreamEvent::Connection(event)),
-                                    &mut self.stop,
+                                    stop,
                                 )
                                 .await
                                 {
@@ -607,7 +616,7 @@ impl DataStreamConnection {
                         error!(code, %msg, "Alpaca stream error");
                         let e = AlpacaError::Stream { code, msg };
                         if subscribed {
-                            if !forward(tx, Item::Error(e), &mut self.stop).await {
+                            if !forward(tx, Item::Error(e), stop).await {
                                 close_gracefully(&mut write, &mut read).await;
                                 return SessionEnd::Done;
                             }
@@ -643,11 +652,11 @@ impl DataStreamConnection {
                     Lenient::Msg(WireMessage::News(v)) => DataStreamEvent::News(v),
                 };
                 if tx.capacity() == 0 {
-                    self.monitor.notify(StreamNotice::Backpressure {
+                    monitor.notify(StreamNotice::Backpressure {
                         capacity: tx.max_capacity(),
                     });
                 }
-                if !forward(tx, Item::Received(event, receipt), &mut self.stop).await {
+                if !forward(tx, Item::Received(event, receipt), stop).await {
                     close_gracefully(&mut write, &mut read).await;
                     return SessionEnd::Done;
                 }
@@ -782,7 +791,6 @@ impl StreamCore {
         if let Some(policy) = &self.reconnect {
             conn = conn.with_reconnect(policy.clone());
         }
-        conn.monitor = self.monitor.clone();
         conn.capacity = self.capacity;
         conn
     }
@@ -793,7 +801,7 @@ impl StreamCore {
         conn: DataStreamConnection,
         dispatch: impl Fn(DataStreamEvent),
     ) -> Result<(), AlpacaError> {
-        let mut rx = conn.with_stop(self.stop.subscribe()).spawn();
+        let mut rx = conn.spawn(self.monitor.clone(), Some(self.stop.subscribe()));
         while let Some(item) = rx.recv().await {
             match item {
                 Item::Event(DataStreamEvent::Connection(event)) => {
@@ -882,7 +890,8 @@ macro_rules! shared_stream_methods {
         /// Connects and returns the events as a [`futures_util::Stream`], in place of the
         /// handlers. Dropping the stream closes the connection.
         pub fn into_stream(self) -> $crate::data::live::websocket::DataEventStream {
-            self.connection().into_stream()
+            self.connection()
+                .into_stream_with_monitor(self.core.monitor)
         }
     };
 }
