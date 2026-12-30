@@ -13,7 +13,7 @@ keywords = ["alpaca", "trading", "api", "async", "sdk"]
 categories = ["api-bindings", "asynchronous", "network-programming"]
 
 [features]
-default = ["rustls"]
+default = ["native-tls"]
 rustls = ["reqwest/rustls", "tokio-tungstenite/rustls-tls-webpki-roots"]
 native-tls = ["reqwest/native-tls", "tokio-tungstenite/native-tls"]
 

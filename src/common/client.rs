@@ -28,7 +28,7 @@ pub mod base_url {
 #[derive(Clone)]
 pub struct RestClient {
     http: Client,
-    downloads: Client,
+    downloads: Option<Client>,
     api_key: Option<String>,
     secret_key: Option<String>,
     oauth_token: Option<String>,
@@ -69,7 +69,9 @@ impl RestClient {
         Ok(Self {
             // Broker document GETs redirect to a signed file URL. Only Basic-auth GETs
             // can use this pool. Custom Alpaca key headers must never follow redirects.
-            downloads: Client::builder().retry(reqwest::retry::never()).build()?,
+            downloads: use_basic_auth
+                .then(|| Client::builder().retry(reqwest::retry::never()).build())
+                .transpose()?,
             // Never replay a write through transport retries or redirects.
             http: Client::builder()
                 .retry(reqwest::retry::never())
@@ -191,8 +193,7 @@ impl RestClient {
     }
 
     /// Like [`Self::execute_raw`], but merges `extra_headers` on top of the auth
-    /// headers. The extra headers are replayed on every retry attempt, which is
-    /// what idempotency keys need.
+    /// headers. POST sends its idempotency key once and leaves retries to the caller.
     async fn execute_raw_with_headers(
         &self,
         method: Method,
@@ -216,7 +217,7 @@ impl RestClient {
         Ok(serde_json::from_str(&text)?)
     }
 
-    /// Sends a request with auth headers, retrying retryable statuses with exponential backoff.
+    /// Sends a request with auth headers, retrying only GET on configured statuses.
     /// Returns the response once it succeeds; a non-2xx status becomes [`AlpacaError::Api`].
     /// Shared by the JSON verbs and [`Self::get_bytes`] so every request gets the same auth,
     /// retry and error handling.
@@ -231,8 +232,8 @@ impl RestClient {
         let mut attempts = 0u32;
         loop {
             debug!(method = %method, url, attempt = attempts, "sending request");
-            let client = if self.use_basic_auth && method == Method::GET {
-                &self.downloads
+            let client = if method == Method::GET {
+                self.downloads.as_ref().unwrap_or(&self.http)
             } else {
                 &self.http
             };
@@ -290,7 +291,7 @@ impl RestClient {
     }
 
     /// `GET` returning the raw response body, for endpoints that serve files rather than JSON.
-    /// Redirects are followed; on a redirect to another host the HTTP client drops the
+    /// Only Basic-auth clients follow redirects. On a change of host the client drops the
     /// `Authorization` header, so Basic-auth credentials are not sent to the file host.
     pub async fn get_bytes<Q>(&self, path: &str, query: Option<&Q>) -> Result<Vec<u8>, AlpacaError>
     where

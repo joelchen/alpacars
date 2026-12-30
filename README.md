@@ -1,58 +1,5 @@
 # 🦙 alpacars
 
-## Reliability controls in the joelchen fork
-
-Use a pinned Git revision of this fork for the following APIs. The upstream
-0.12.1 package does not include them. Rustls is the default. For the platform
-TLS implementation select only `--no-default-features --features native-tls`.
-Use one backend per build. Cargo features are additive.
-
-### Order safety
-
-Only GET requests retry 429 and 504. Automatic write redirects and transport-level
-retries are disabled. Persist the intended order and a unique client order ID
-before calling `TradingClient::submit_order_once`. This method requires the ID.
-It cannot enforce uniqueness across processes. On `SubmissionUnknown`, cancellation,
-or process restart with a pending intent, suspend new exposure. Query
-`get_order_by_client_id`, reconcile fills, positions and open orders, and escalate
-unresolved outcomes to the broker. A single 404 is insufficient evidence for a
-resubmission. The legacy method also sends once but keeps its original error type.
-
-Use `trading::requests::fixed_order_value(3815, 2, 5)` to express 38.15 on a
-0.05 grid. Use current instrument and price-specific increments. This helper
-supports positive u64 units and up to 19 decimal places. Preserve original
-decimal strings for accounting and raw frames for market-data audit.
-
-### Recording and supervision
-
-For each data or trading socket install `with_monitor` before starting.
-`common::monitor::StreamNotice::Frame` exposes borrowed inbound bytes, wall
-time and a monotonic instant immediately after WebSocket assembly. Keep the
-observer nonblocking. Raw trading frames may contain private information.
-Record any overflow of your own queue. Never log full trading frames.
-Data consumers can use `into_stream().next_timed().await` to correlate
-events from one frame. Clock accuracy depends on the host. These times
-exclude time spent waiting before the library reads the socket.
-
-Use `with_event_capacity` on data streams to bound the queue. A full queue
-reports pressure and pauses the reader, which may delay heartbeats. Treat
-pressure, decode failures, disconnections and task termination as reasons to
-pause decisions. Reconnect is opt-in via `with_reconnect`. Set a finite budget.
-Transport recovery repeats authentication and subscriptions. Ready only
-confirms the subscription. Always backfill gaps, deduplicate and reconcile
-against authoritative state before resuming. Manage separate tasks for news,
-quotes and orders. Monitor task exits independently and use explicit stop on
-shutdown. No heartbeat timeout is inferred from a lack of news or fills.
-
-### Bounded history
-
-Use `get_stock_quotes_page`, `get_stock_trades_page` or `get_stock_bars_page`
-with the request and an initial cursor of None. For `get_news_page` set
-`NewsRequest.page_token`. Commit each page and its next token atomically.
-Resume with unchanged filters, including explicit time bounds, feed and
-sort order. Stop on None, even when a prior page was empty. Detect cursor
-cycles across checkpoints. The convenience methods still collect all pages.
-
 > An async-first Rust SDK for the [Alpaca Markets](https://alpaca.markets) API — a Rust equivalent of the official [alpaca-py](https://github.com/alpacahq/alpaca-py) Python SDK.
 
 [![CI](https://github.com/kfuangsung/alpacars/actions/workflows/ci.yml/badge.svg)](https://github.com/kfuangsung/alpacars/actions/workflows/ci.yml)
@@ -71,9 +18,13 @@ cycles across checkpoints. The convenience methods still collect all pages.
 - [🔑 API Keys](#-api-keys)
 - [🚀 Usage](#-usage)
   - [Trading API](#trading-api)
+    - [Order submission and recovery](#order-submission-and-recovery)
   - [Broker API](#broker-api)
   - [Market Data — Historical](#market-data--historical)
+    - [Resumable downloads](#resumable-downloads)
   - [Market Data — Live Streaming](#market-data--live-streaming)
+    - [Timing and recovery](#timing-and-recovery)
+  - [Event Streams (SSE)](#event-streams-sse)
 - [▶️ Examples](#️-examples)
 - [🧪 Running Tests](#-running-tests)
 - [🗂️ Supported Clients](#️-supported-clients)
@@ -117,6 +68,18 @@ Add to your `Cargo.toml`:
 [dependencies]
 alpacars = "0.12"
 ```
+
+The [unreleased changes](CHANGELOG.md#unreleased) require a source checkout until published.
+Native TLS remains the default for HTTPS and WebSockets. To cross-compile without
+target OpenSSL, select Rustls in your application's manifest. Adjust the path to your checkout.
+
+```toml
+[dependencies]
+alpacars = { path = "../alpacars", default-features = false, features = ["rustls"] }
+```
+
+Cargo combines features across dependencies. If OpenSSL still appears, use
+`cargo tree -e features -i native-tls` to find what enabled it.
 
 > **Minimum Rust version:** 1.89 — enforced by a dedicated CI job.
 
@@ -181,6 +144,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+#### Order submission and recovery
+
+The REST client retries GET requests on HTTP 429 and 504. Writes never follow
+redirects or retry automatically. A timeout can still mean the broker accepted
+an order before the response was lost.
+
+For recoverable submissions, persist the order and a unique `client_order_id`
+before calling `TradingClient::submit_order_once`. This method rejects blank IDs.
+The application owns uniqueness across processes. If you get
+`AlpacaError::SubmissionUnknown`, cancel the future, or restart with a pending
+order, look it up with `get_order_by_client_id`. Reconcile fills, positions and
+open orders before deciding whether to submit again. A single 404 cannot rule
+out acceptance. The existing `submit_order` keeps its original error handling.
+
+Use `fixed_order_value` to format positive integer units with up to 19 decimal
+places. Supply the applicable increment in the same units. The helper rejects
+off-grid values without rounding.
+
+```rust
+use alpacars::trading::requests::fixed_order_value;
+
+assert_eq!(fixed_order_value(3815, 2, 5).unwrap(), "38.15");
+assert!(fixed_order_value(3816, 2, 5).is_err());
+```
+
 ### Broker API
 
 ```rust,no_run
@@ -240,6 +228,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+#### Resumable downloads
+
+The convenience methods collect all pages. To bound memory or checkpoint a
+download, use `get_stock_bars_page`, `get_stock_trades_page` or `get_stock_quotes_page`.
+Start with `None` and pass the returned token unchanged. For `get_news_page`,
+put the token in `NewsRequest.page_token`.
+
+```rust,no_run
+use alpacars::data::historical::stock::{StockHistoricalDataClient, StockQuotesRequest};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let client = StockHistoricalDataClient::new(Some("KEY"), Some("SECRET"), false)?;
+    let request = StockQuotesRequest {
+        symbols: vec!["AAPL".into()],
+        start: Some("2025-01-02T15:00:00Z".parse()?),
+        end: Some("2025-01-02T16:00:00Z".parse()?),
+        limit: Some(1000),
+        ..Default::default()
+    };
+    let page = client.get_stock_quotes_page(&request, None).await?;
+    // Store page.data and the next token together before advancing.
+    if let Some(token) = page.next_page_token.as_deref() {
+        let next = client.get_stock_quotes_page(&request, Some(token)).await?;
+        println!("Symbols on page two: {}", next.data.len());
+    }
+    Ok(())
+}
+```
+
+Only a missing next token marks completion. An empty page can still have a
+successor. Keep time bounds, feed, sort order and other filters fixed when
+resuming. Track previously used tokens across checkpoints to detect cycles.
+
 ### Market Data — Live Streaming
 
 ```rust,no_run
@@ -265,7 +287,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Errors Alpaca reports at startup (bad keys, `406 connection limit exceeded`, `409 insufficient subscription`) end `run()` with `AlpacaError::Stream`; later ones go to `on_error`. `stop()` ends a running stream. For async processing, take the events as a `Stream` instead, and opt in to reconnects:
+Without reconnects, errors Alpaca reports at startup (bad keys, `406 connection limit exceeded`, `409 insufficient subscription`) end `run()` with `AlpacaError::Stream`; later ones go to `on_error`. `stop()` ends a running stream. For async processing, take the events as a `Stream` instead, and opt in to reconnects:
 
 ```rust,no_run
 use alpacars::data::enums::DataFeed;
@@ -313,6 +335,47 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+#### Timing and recovery
+
+Use `next_timed()` in place of `next()` to read each data event with its
+receipt time. Events decoded from the same WebSocket message share a receipt.
+Lifecycle events have no receipt. The wall clock and monotonic instant measure
+when the SDK read the assembled message, independently of the exchange timestamp.
+
+```rust,no_run
+use alpacars::data::live::{ReconnectPolicy, StockDataStream};
+use std::num::NonZeroUsize;
+
+async fn consume(stream: StockDataStream) -> Result<(), alpacars::AlpacaError> {
+    let mut events = stream
+        .with_event_capacity(NonZeroUsize::new(512).unwrap())
+        .with_reconnect(ReconnectPolicy { max_attempts: Some(5), ..Default::default() })
+        .into_stream();
+    while let Some(item) = events.next_timed().await {
+        let (_event, receipt) = item?;
+        if let Some(time) = receipt {
+            println!("Elapsed since receipt: {:?}", time.monotonic.elapsed());
+        }
+        // Process the event here.
+    }
+    Ok(())
+}
+```
+
+Both data streams and `TradingStream` accept `with_monitor`. The callback runs
+on the socket task. Keep it nonblocking and avoid logging private trading frames.
+`common::monitor::StreamNotice::Frame` borrows the raw message before decoding.
+A full data queue reports `Backpressure` and pauses reads, which can delay
+heartbeats. Track any drops in your own queues separately.
+
+`with_reconnect` retries transient startup failures and restores subscriptions
+after disconnects. The default policy retries indefinitely when enabled.
+`Ready` confirms the subscription. After a gap or decode failure, backfill and
+deduplicate market data or reconcile orders with the REST API before relying on
+the stream again. Monitor each task's exit independently and use `stop()` for
+callback streams on shutdown. Quiet news or fill streams have no implicit
+inactivity timeout.
 
 ### Event Streams (SSE)
 
@@ -370,15 +433,17 @@ APCA_API_KEY_ID=<key> APCA_API_SECRET_KEY=<secret> cargo run --example event_str
 
 ## 🧪 Running Tests
 
-Tests use [`wiremock`](https://crates.io/crates/wiremock) to mock HTTP responses — **no real API credentials needed**.
+The tests use local HTTP and WebSocket servers. No Alpaca credentials are required.
 
 ```bash
-cargo test
+cargo test --locked
+cargo test --locked --no-default-features --features rustls
 ```
 
-57 tests across 9 files, all passing. Every mocked request asserts the exact path and HTTP verb, not just the response shape — so a client pointed at the wrong endpoint fails loudly rather than quietly deserializing a canned body.
-
-CI additionally runs the suite on **macOS and Windows**, checks formatting and clippy (`-D warnings`), builds the docs, verifies the crate packages, scans dependencies for advisories and license violations, and checks every PR for breaking API changes. To reproduce that locally, see [CLAUDE.md](CLAUDE.md#reproducing-ci-locally).
+CI tests both TLS backends on Linux (x86-64 and ARM64), macOS and Windows.
+It also cross-links ARM64 tests with Rustls, repeats socket recovery tests,
+and checks formatting, Clippy, docs, packaging, dependencies and public API
+compatibility. See [CLAUDE.md](CLAUDE.md#reproducing-ci-locally) for local commands.
 
 ---
 

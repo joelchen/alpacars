@@ -69,7 +69,7 @@ async fn test_non_retryable_error_is_not_retried() {
 #[tokio::test]
 async fn writes_are_never_replayed() {
     use alpacars::trading::{enums::OrderSide, requests::OrderRequest};
-    let mut order = OrderRequest::market("SOXL", OrderSide::Buy, "1");
+    let mut order = OrderRequest::market("AAPL", OrderSide::Buy, "1");
     let server = MockServer::start().await;
     assert!(matches!(
         common::trading_client(&server.uri())
@@ -156,4 +156,25 @@ async fn no_retry_on_cancel_replace_or_put() {
             })
         ));
     }
+}
+
+#[tokio::test]
+async fn api_key_get_does_not_follow_redirects() {
+    let origin = MockServer::start().await;
+    let other = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/clock"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", other.uri()))
+        .expect(1)
+        .mount(&origin)
+        .await;
+    let result = common::trading_client(&origin.uri()).get_clock().await;
+    assert!(matches!(
+        result,
+        Err(AlpacaError::Api {
+            status_code: 302,
+            ..
+        })
+    ));
+    assert!(other.received_requests().await.unwrap().is_empty());
 }
